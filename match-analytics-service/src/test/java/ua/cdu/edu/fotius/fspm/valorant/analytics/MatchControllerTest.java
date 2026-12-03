@@ -190,4 +190,49 @@ class MatchControllerTest {
         assertEquals(HttpStatus.OK, res.getStatus());
         assertNotNull(res.body());
     }
+
+    @Test
+    @DisplayName("GIVEN roster returns 404 WHEN match submitted THEN 400 Bad Request with ROSTER_NOT_FOUND")
+    void testMatchSubmissionRosterNotFoundReturns400() {
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+                .thenThrow(new HttpClientResponseException("Not Found",
+                        io.micronaut.http.HttpResponse.status(HttpStatus.NOT_FOUND)));
+
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-999", "p-001", "Ascent", true, 5, 22, 12, 5, 310,
+                false);
+        var req = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(req, MatchController.MatchSubmissionResponse.class));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+    }
+
+    @Test
+    @DisplayName("GIVEN submitted match WHEN history requested for player THEN submitted match appears in history")
+    void testSubmittedMatchAppearsInPlayerHistory() {
+        Mockito.when(rankCalculatorClient.calculateRating(any()))
+                .thenReturn(new RankCalculatorClient.RankCalculationResponse(18, "MAINTAINED"));
+        Mockito.when(rosterServiceClient.getRoster(anyString(), anyString()))
+                .thenReturn(new RosterServiceClient.RosterResponse("r-101", "p-hist-99", "Bind", "LOCKED", null, null));
+
+        var reqPayload = new MatchController.MatchSubmissionRequest("r-101", "p-hist-99", "Bind", true, 4, 19, 14, 6, 265,
+                false);
+        var submitReq = HttpRequest.POST("/api/v1/matches/submit", reqPayload)
+                .header("Authorization", "Bearer jwt-token-for-ProGamer#EUW");
+        var submitRes = client.toBlocking().exchange(submitReq, MatchController.MatchSubmissionResponse.class);
+        assertEquals(HttpStatus.OK, submitRes.getStatus());
+        String createdMatchId = submitRes.body().matchId();
+
+        var historyReq = HttpRequest.GET("/api/v1/matches/history/p-hist-99");
+        var historyRes = client.toBlocking().exchange(historyReq, MatchController.MatchHistoryItemDto[].class);
+
+        assertEquals(HttpStatus.OK, historyRes.getStatus());
+        assertNotNull(historyRes.body());
+        assertEquals(1, historyRes.body().length);
+        assertEquals(createdMatchId, historyRes.body()[0].matchId());
+        assertEquals("Bind", historyRes.body()[0].mapName());
+        assertEquals("WIN", historyRes.body()[0].result());
+        assertEquals(18, historyRes.body()[0].deltaRR());
+    }
 }
+
