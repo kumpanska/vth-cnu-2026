@@ -18,33 +18,7 @@ const CLOUD_TIMEOUT_MS = 30000;
 const WAKING_HINT_DELAY_MS = 1500;
 
 /**
- * apiFetch — hardened wrapper around fetch() for Cloud Run cold-start resilience.
- *
- * WHY it exists:
- *   - match-analytics-service, roster-service, and rank-calculator-service can
- *     scale to zero instances on Cloud Run (min-instances=0). On first request
- *     after ~15 min of inactivity the JVM + Flyway + Neon SSL handshake takes
- *     several seconds; plain fetch() would fail before downstream boots.
- *   - The frontend must not hardcode service URLs; this wrapper works with URLs
- *     resolved via resolveHalUrl() (absolute cross-service hrefs pass through,
- *     relative hrefs get the ROSTER_SERVICE base prepended).
- *
- * WHAT it does:
- *   1. Applies a 30 s abort timeout (AbortSignal.timeout(30000)) so a request
- *      cannot block forever while a downstream service is cold-starting.
- *   2. Shows a transient "WAKING UP CLOUD SERVICES..." hint in the env badge
- *      after 1.5 s if the request is still pending, then restores the badge.
- *   3. Delegates to native fetch() with merged signal; errors propagate to the
- *      caller for standard try/catch handling.
- *
- * CAVEATS:
- *   - AbortSignal.timeout() is not available in very old browsers; in that case
- *     no timeout is applied (silent fallback).
- *   - This does NOT retry automatically — retry logic lives server-side
- *     (@Retryable on RosterServiceClient / RankCalculatorClient). The frontend
- *     caller is responsible for retry UI if desired.
- *   - The waking timer only updates #env-mode-badge; it does not block or delay
- *     the underlying fetch.
+ - apiFetch — hardened wrapper around fetch() for Cloud Run cold-start resilience.
  */
 export async function apiFetch(url, options = {}) {
     const envBadge = document.getElementById('env-mode-badge');
@@ -66,21 +40,15 @@ export async function apiFetch(url, options = {}) {
 }
 
 export function prewarmCloudServices() {
-    // Warmup the cloud services by calling their health endpoints
-    // This is a fire-and-forget call, so we don't need to wait for it
     if (ROSTER_SERVICE && ROSTER_SERVICE !== 'mock') {
-        fetch(`${ROSTER_SERVICE}/health`).catch(() => {});
+        fetch(`${ROSTER_SERVICE}/api/v1/health`).catch(() => {});
     }
     if (ANALYTICS_SERVICE && ANALYTICS_SERVICE !== 'mock') {
-        fetch(`${ANALYTICS_SERVICE}/health`).catch(() => {});
+        fetch(`${ANALYTICS_SERVICE}/api/v1/health`).catch(() => {});
     }
 }
 
-// Mock backend ONLY (used when ROSTER_SERVICE === 'mock'). Mirrors
-// RosterController.toHalResponse(): given a roster's current state, it returns the
-// _links the real server *would* return. Action handlers read currentRoster._links
-// in mock mode exactly as they do against the live backend, so the client logic is
-// identical in both modes and this is the single place mock hrefs are defined.
+// Mock backend ONLY (used when ROSTER_SERVICE === 'mock').
 function mockServerLinks(roster) {
     const id = roster.id;
     const links = { self: { href: `/api/v1/rosters/${id}`, method: 'GET' } };
@@ -115,8 +83,8 @@ if (document.getElementById('user-select')) {
     document.getElementById('user-select').value = CURRENT_USER_ID;
     document.getElementById('login-btn').onclick = async () => {
         const select = document.getElementById('user-select');
-        const selectedUser = select.value; // player id -> X-Player-Id
-        const selectedTag = select.selectedOptions[0].dataset.playerTag; // player tag -> login
+        const selectedUser = select.value;
+        const selectedTag = select.selectedOptions[0].dataset.playerTag;
         try {
             const res = await apiFetch(`${ROSTER_SERVICE}/api/v1/auth/login`, {
                 method: 'POST',
@@ -139,7 +107,6 @@ if (document.getElementById('user-select')) {
 async function fetchRiotCatalog() {
     const statusEl = document.getElementById('catalog-status');
 
-    // Tier 1: Instant First Paint from Cache or Bundled Meta Seed
     const cached = localStorage.getItem('cached_agents_catalog');
     if (cached) {
         try {
@@ -152,7 +119,6 @@ async function fetchRiotCatalog() {
     }
     renderAgentCatalog();
 
-    // Tier 2: Background Progressive Hydration from Riot API
     try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 2500);
@@ -192,7 +158,7 @@ export async function loadRoster() {
     if (envBadge) envBadge.innerText = `Mode: ${MODE_NAME}`;
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
 
-    if (ROSTER_SERVICE === 'mock') { // For mock mode (no backend)
+    if (ROSTER_SERVICE === 'mock') {
         currentRoster = {
             id: "r-101",
             captainId: "p-001",
@@ -205,8 +171,6 @@ export async function loadRoster() {
         return;
     }
 
-    // Against a live backend there must be a real token (from a successful login).
-    // Never send the mock fallback to the backend — show the not-logged-in state locally.
     if (!localStorage.getItem('jwt_token')) {
         currentRoster = null;
         renderRosterUI(currentRoster, 'unauthenticated');
@@ -214,9 +178,8 @@ export async function loadRoster() {
     }
 
     try {
-        // Hardcoded roster URL with our fixed ID. In real life this would be provided from roster selection UI or by the component caller.
         const res = await apiFetch(`${ROSTER_SERVICE}/api/v1/rosters/r-101`, {
-            headers: { 
+            headers: {
                 'X-Player-Id': CURRENT_USER_ID,
                 'Authorization': `Bearer ${token}`
             }
@@ -228,19 +191,17 @@ export async function loadRoster() {
         renderRosterUI(currentRoster);
     } catch (e) {
         console.error("Error loading roster:", e);
-        // Token exists but fetch failed (expired, network, server error)
         currentRoster = null;
         renderRosterUI(currentRoster, 'error');
     }
 }
 
 export function renderRosterUI(roster, reason = 'unknown') {
-    // Handle null roster state
+    currentRoster = roster;
+
     if (!roster) {
         const authBox = document.getElementById('auth-box');
         if (reason === 'unauthenticated') {
-            // User has no JWT yet — show a friendly prompt instead of "Roster not available".
-            // Pulse the auth box so their eye is drawn to the JWT Login control at the top.
             if (authBox) authBox.classList.add('ring-2', 'ring-valored', 'shadow-neon', 'animate-pulse');
             document.getElementById('roster-header').innerHTML = `
                 <div class="p-6 text-center bg-amber-950/40 border border-amber-500/40 rounded-lg">
@@ -267,7 +228,6 @@ export function renderRosterUI(roster, reason = 'unknown') {
         return;
     }
 
-    // Authenticated roster — clear any lingering "login required" visual cue.
     const authBox = document.getElementById('auth-box');
     if (authBox) authBox.classList.remove('ring-2', 'ring-valored', 'shadow-neon', 'animate-pulse');
     const currentMap = MAPS.find(m => m.name.toLowerCase() === roster.mapName.toLowerCase()) || MAPS[0];
@@ -282,10 +242,10 @@ export function renderRosterUI(roster, reason = 'unknown') {
                 </div>
                 <div class="flex items-center space-x-2">
                     <span class="px-3 py-1 font-mono text-xs font-bold rounded uppercase clip-corner ${
-                        roster.status === 'LOCKED' ? 'bg-red-950 text-red-300 border border-red-500/60 shadow-neon' : 
-                        roster.status === 'ARCHIVED' ? 'bg-gray-900 text-gray-400 border border-gray-700' :
-                        'bg-amber-950 text-amber-300 border border-amber-500/60'
-                    }">${roster.status} PHASE</span>
+        roster.status === 'LOCKED' ? 'bg-red-950 text-red-300 border border-red-500/60 shadow-neon' :
+            roster.status === 'ARCHIVED' ? 'bg-gray-900 text-gray-400 border border-gray-700' :
+                'bg-amber-950 text-amber-300 border border-amber-500/60'
+    }">${roster.status} PHASE</span>
                 </div>
             </div>
         </div>
@@ -294,22 +254,20 @@ export function renderRosterUI(roster, reason = 'unknown') {
     const grid = document.getElementById('agents-grid');
     grid.innerHTML = '';
 
-    // OpenAPI contract says members is always an array; guard anyway so an empty
-    // (or malformed) roster still renders the 5 slot placeholders instead of crashing.
     const members = Array.isArray(roster.members) ? roster.members : [];
 
-    // Render slots 1-5
     for (let i = 0; i < 5; i++) {
         const slot = i + 1;
         const member = members.find(m => m.slot === slot);
-        
+
         if (member) {
-            // Find agent icon from availableAgents
             const agentIcon = availableAgents.find(a => a.displayName.toLowerCase() === member.agentKey.toLowerCase())?.fullPortrait || '/agent-placeholder.svg';
-            
+
             const removeLink = roster._links && roster._links[`remove_agent_${member.agentKey}`];
             const hasRemovePermission = removeLink !== undefined;
-            
+            const transferCaptainLink = roster._links && roster._links.transfer_captain;
+            const canTransferCaptain = transferCaptainLink !== undefined && member.roleType !== 'CAPTAIN';
+
             grid.innerHTML += `
                 <div class="bg-valodark/90 border border-gray-700/80 rounded-lg p-3 flex items-center space-x-3 clip-card">
                     <img src="${agentIcon}"
@@ -322,14 +280,25 @@ export function renderRosterUI(roster, reason = 'unknown') {
                         </div>
                         <span class="text-[10px] font-mono text-gray-400 uppercase tracking-widest block">${member.playerTag || member.playerId}</span>
                     </div>
-                    ${hasRemovePermission ? `
-                    <button onclick="removeAgent('${member.agentKey}')" class="text-gray-400 hover:text-red-500 hover:bg-red-900/20 p-1 rounded transition">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M18 6l-12 12"></path>
-                            <path d="M6 6l12 12"></path>
-                        </svg>
-                    </button>
-                    ` : ''}
+                    <div class="flex items-center space-x-1">
+                        ${canTransferCaptain ? `
+                        <button type="button"
+                                data-transfer-captain="${member.playerId}"
+                                onclick="transferCaptain('${member.playerId}')"
+                                title="Transfer Captaincy"
+                                class="text-amber-400 hover:text-amber-300 hover:bg-amber-900/30 px-1.5 py-1 rounded text-[10px] font-mono uppercase border border-amber-500/40 transition">
+                            Make Captain
+                        </button>
+                        ` : ''}
+                        ${hasRemovePermission ? `
+                        <button onclick="removeAgent('${member.agentKey}')" class="text-gray-400 hover:text-red-500 hover:bg-red-900/20 p-1 rounded transition">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M18 6l-12 12"></path>
+                                <path d="M6 6l12 12"></path>
+                            </svg>
+                        </button>
+                        ` : ''}
+                    </div>
                 </div>
             `;
         } else {
@@ -400,18 +369,16 @@ window.selectAgentFromCatalog = async (agentKey) => {
     }
 
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
-    
-    // Find next available slot
+
     const occupiedSlots = new Set(currentRoster.members.map(m => m.slot));
     let slot = 1;
     while (occupiedSlots.has(slot) && slot <= 5) {
         slot++;
     }
-    
+
     const playerId = `p-00${slot}`;
 
     if (ROSTER_SERVICE === 'mock') {
-        // Mock mode: update local state, then let the mock "server" recompute _links
         currentRoster.members.push({
             slot,
             playerId,
@@ -424,7 +391,6 @@ window.selectAgentFromCatalog = async (agentKey) => {
         return;
     }
 
-    // HATEOAS: post to the link the server published, not a rebuilt path.
     const addLink = currentRoster._links && currentRoster._links.add_agent;
     if (!addLink) {
         alert("This roster does not allow adding agents right now.");
@@ -491,6 +457,56 @@ window.removeAgent = async (agentKey) => {
     loadRoster();
 };
 
+export async function transferCaptain(newCaptainId) {
+    if (!currentRoster) {
+        alert("Roster not available. Please try again later.");
+        return;
+    }
+
+    const transferLink = currentRoster._links && currentRoster._links.transfer_captain;
+    if (!transferLink) {
+        alert("Captain transfer is not allowed in the current roster state.");
+        return;
+    }
+
+    if (ROSTER_SERVICE === 'mock') {
+        currentRoster.captainId = newCaptainId;
+        currentRoster.members = (currentRoster.members || []).map(m => ({
+            ...m,
+            roleType: m.playerId === newCaptainId ? 'CAPTAIN' : 'PLAYER'
+        }));
+        currentRoster._links = mockServerLinks(currentRoster);
+        renderRosterUI(currentRoster);
+        return;
+    }
+
+    const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
+    const res = await apiFetch(resolveHalUrl(transferLink.href), {
+        method: transferLink.method,
+        headers: {
+            'Content-Type': 'application/json',
+            'X-Player-Id': CURRENT_USER_ID,
+            'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ newCaptainId })
+    });
+
+    if (!res.ok) {
+        let errorMessage = `Failed to transfer captain (${res.status})`;
+        try {
+            const errorBody = await res.json();
+            errorMessage = errorBody?._embedded?.errors?.[0]?.message || errorBody?.message || errorMessage;
+        } catch {
+            // keep fallback message
+        }
+        alert(errorMessage);
+        return;
+    }
+
+    await loadRoster();
+}
+window.transferCaptain = transferCaptain;
+
 async function executeHalAction(link) {
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
 
@@ -505,7 +521,7 @@ async function executeHalAction(link) {
     try {
         const res = await apiFetch(resolveHalUrl(link.href), {
             method: link.method,
-            headers: { 
+            headers: {
                 'X-Player-Id': CURRENT_USER_ID,
                 'Authorization': `Bearer ${token}`
             }
@@ -518,7 +534,7 @@ async function executeHalAction(link) {
 
 async function unarchiveRoster() {
     const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
-    
+
     if (ROSTER_SERVICE === 'mock') {
         currentRoster.status = 'DRAFT';
         currentRoster._links = mockServerLinks(currentRoster);
@@ -540,7 +556,7 @@ async function unarchiveRoster() {
     try {
         const res = await apiFetch(resolveHalUrl(unarchiveLink.href), {
             method: unarchiveLink.method,
-            headers: { 
+            headers: {
                 'X-Player-Id': CURRENT_USER_ID,
                 'Authorization': `Bearer ${token}`
             }
@@ -578,7 +594,6 @@ const matchForm = document.getElementById('match-form');
 if (matchForm) {
     matchForm.onsubmit = async (e) => {
         e.preventDefault();
-        // Clear any previous result (success or error) so a stale card can never linger.
         const resultCard = document.getElementById('match-result-card');
         if (resultCard) resultCard.innerHTML = '';
 
@@ -608,9 +623,6 @@ if (matchForm) {
                 isAfk: false
             };
 
-            // HATEOAS: the roster's submit_match link says WHERE to submit and with
-            // what method. The frontend never hardcodes the analytics endpoint — the
-            // server owns that routing (note it can even be an absolute cross-service URL).
             const submitLink = currentRoster._links && currentRoster._links.submit_match;
             if (!submitLink) {
                 throw new Error('This roster is not open for match submission.');
@@ -627,7 +639,7 @@ if (matchForm) {
 
             const res = await apiFetch(resolveHalUrl(submitLink.href), {
                 method: submitLink.method,
-                headers: { 
+                headers: {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${token}`
                 },
@@ -652,8 +664,6 @@ if (matchForm) {
                 data = null;
             }
 
-            // Only a 2xx response carrying a well-formed result counts as success.
-            // Anything else (server error, malformed body, 2xx-with-error) falls through to the error card.
             if (!res.ok || !isValidMatchResult(data)) {
                 const errorMessage =
                     data?._embedded?.errors?.[0]?.message ||
@@ -664,7 +674,7 @@ if (matchForm) {
             }
 
             renderMatchResult(data);
-            loadRoster();  // refresh roster to show ARCHIVED state
+            loadRoster();
         } catch (e) {
             console.error("Match submission failed:", e);
             document.getElementById('match-result-card').innerHTML = `

@@ -307,6 +307,23 @@ paths:
         '200':
           description: RR Delta & Tier Status
 
+/api/v1/health:
+    get:
+      summary: Service health and database connectivity check
+      tags: [Observability]
+      responses:
+        '200':
+          description: Service (and database, if applicable) is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service or database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -444,3 +461,23 @@ components:
           type: integer
         isAfk:
           type: boolean
+
+   HealthResponse:
+      type: object
+      required: [status, service, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+          example: UP
+        service:
+          type: string
+          example: roster-service
+        database:
+          type: string
+          enum: [UP, DOWN]
+          example: UP
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-04T19:40:00Z"

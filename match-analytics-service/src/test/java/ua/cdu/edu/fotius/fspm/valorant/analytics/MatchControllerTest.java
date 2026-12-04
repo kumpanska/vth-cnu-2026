@@ -234,5 +234,16 @@ class MatchControllerTest {
         assertEquals("WIN", historyRes.body()[0].result());
         assertEquals(18, historyRes.body()[0].deltaRR());
     }
+    @Test
+    @DisplayName("GIVEN service and DB are healthy WHEN GET /api/v1/health THEN 200 OK with UP status")
+    void testHealthEndpointReturns200() {
+        var req = HttpRequest.GET("/api/v1/health");
+        var res = client.toBlocking().exchange(req, String.class);
+
+        assertEquals(HttpStatus.OK, res.getStatus());
+        String body = res.body();
+        assertNotNull(body);
+        assertTrue(body.contains("\"status\":\"UP\""));
+    }
 }
 

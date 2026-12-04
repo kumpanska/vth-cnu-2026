@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { renderRosterUI, isValidMatchResult, resolveHalUrl } from './main.js';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { renderRosterUI, isValidMatchResult, resolveHalUrl, transferCaptain } from './main.js';
 
 describe('HATEOAS UI Contract Tests (ua.cdu.edu.fotius.fspm.valorant)', () => {
     beforeEach(() => {
@@ -130,6 +130,138 @@ describe('resolveHalUrl (follow links, never rebuild routes)', () => {
     it('GIVEN a service-relative href THEN prefixed with the roster service base', () => {
         const out = resolveHalUrl('/api/v1/rosters/r-101/lock');
         expect(out.endsWith('/api/v1/rosters/r-101/lock')).toBe(true);
-        expect(out).not.toBe('/api/v1/rosters/r-101/lock'); // something was prefixed
+        expect(out).not.toBe('/api/v1/rosters/r-101/lock');
+    });
+});
+
+describe('Captain Transfer (HATEOAS + API error handling)', () => {
+    beforeEach(() => {
+        document.body.innerHTML = `
+            <div id="env-mode-badge"></div>
+            <div id="auth-box"></div>
+            <div id="user-select"></div>
+            <div id="roster-header"></div>
+            <div id="agents-grid"></div>
+            <div id="hateoas-actions"></div>
+        `;
+        localStorage.setItem('jwt_token', 'test-jwt-token');
+        localStorage.setItem('user_id', 'p-001');
+        vi.restoreAllMocks();
+        vi.spyOn(window, 'alert').mockImplementation(() => {});
+    });
+
+    it('GIVEN DRAFT roster WITH _links.transfer_captain THEN renders Make Captain button only for non-captain members', () => {
+        const mockRoster = {
+            id: 'r-101',
+            captainId: 'p-001',
+            mapName: 'Ascent',
+            status: 'DRAFT',
+            members: [
+                { slot: 1, playerId: 'p-001', playerTag: 'Cap#001', agentKey: 'jett', roleType: 'CAPTAIN' },
+                { slot: 2, playerId: 'p-002', playerTag: 'Mem#002', agentKey: 'omen', roleType: 'PLAYER' }
+            ],
+            _links: {
+                self: { href: '/api/v1/rosters/r-101', method: 'GET' },
+                transfer_captain: { href: '/api/v1/rosters/r-101/captain', method: 'PUT' }
+            }
+        };
+
+        renderRosterUI(mockRoster);
+
+        expect(document.querySelector('[data-transfer-captain="p-001"]')).toBeNull();
+        const btn = document.querySelector('[data-transfer-captain="p-002"]');
+        expect(btn).not.toBeNull();
+        expect(btn.textContent.trim()).toBe('Make Captain');
+    });
+
+    it('GIVEN roster WITHOUT _links.transfer_captain THEN does NOT render Make Captain button', () => {
+        const mockRoster = {
+            id: 'r-101',
+            captainId: 'p-001',
+            mapName: 'Ascent',
+            status: 'DRAFT',
+            members: [
+                { slot: 1, playerId: 'p-001', playerTag: 'Cap#001', agentKey: 'jett', roleType: 'CAPTAIN' },
+                { slot: 2, playerId: 'p-002', playerTag: 'Mem#002', agentKey: 'omen', roleType: 'PLAYER' }
+            ],
+            _links: { self: { href: '/api/v1/rosters/r-101', method: 'GET' } }
+        };
+
+        renderRosterUI(mockRoster);
+
+        expect(document.querySelector('[data-transfer-captain="p-002"]')).toBeNull();
+    });
+
+    it('GIVEN 200 OK on transferCaptain THEN triggers Re-GET of roster and updates UI links', async () => {
+        const initialRoster = {
+            id: 'r-101',
+            captainId: 'p-001',
+            mapName: 'Ascent',
+            status: 'DRAFT',
+            members: [
+                { slot: 1, playerId: 'p-001', playerTag: 'Cap#001', agentKey: 'jett', roleType: 'CAPTAIN' },
+                { slot: 2, playerId: 'p-002', playerTag: 'Mem#002', agentKey: 'omen', roleType: 'PLAYER' }
+            ],
+            _links: {
+                self: { href: '/api/v1/rosters/r-101', method: 'GET' },
+                transfer_captain: { href: '/api/v1/rosters/r-101/captain', method: 'PUT' }
+            }
+        };
+        const updatedRoster = {
+            ...initialRoster,
+            captainId: 'p-002',
+            members: [
+                { slot: 1, playerId: 'p-001', playerTag: 'Cap#001', agentKey: 'jett', roleType: 'PLAYER' },
+                { slot: 2, playerId: 'p-002', playerTag: 'Mem#002', agentKey: 'omen', roleType: 'CAPTAIN' }
+            ],
+            _links: { self: { href: '/api/v1/rosters/r-101', method: 'GET' } }
+        };
+
+        renderRosterUI(initialRoster);
+
+        const fetchMock = vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response(null, { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify(updatedRoster), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            }));
+
+        await transferCaptain('p-002');
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[0][1].method).toBe('PUT');
+        expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify({ newCaptainId: 'p-002' }));
+        expect(document.querySelector('[data-transfer-captain="p-002"]')).toBeNull();
+    });
+
+    it.each([
+        [400, 'SELF_CAPTAIN_TRANSFER', 'newCaptainId must differ from the current captain ID'],
+        [403, 'FORBIDDEN_NOT_CAPTAIN', 'Only the current captain can transfer captaincy'],
+        [409, 'ROSTER_NOT_IN_DRAFT', 'Cannot transfer captain when roster is LOCKED']
+    ])('GIVEN %i error from API THEN alerts standardized error message without Re-GET', async (status, code, message) => {
+        const roster = {
+            id: 'r-101',
+            captainId: 'p-001',
+            mapName: 'Ascent',
+            status: 'DRAFT',
+            members: [
+                { slot: 1, playerId: 'p-001', playerTag: 'Cap#001', agentKey: 'jett', roleType: 'CAPTAIN' },
+                { slot: 2, playerId: 'p-002', playerTag: 'Mem#002', agentKey: 'omen', roleType: 'PLAYER' }
+            ],
+            _links: { transfer_captain: { href: '/api/v1/rosters/r-101/captain', method: 'PUT' } }
+        };
+        renderRosterUI(roster);
+
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(JSON.stringify({ code, message }), {
+                status,
+                headers: { 'Content-Type': 'application/json' }
+            })
+        );
+
+        await transferCaptain('p-002');
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(window.alert).toHaveBeenCalledWith(message);
     });
 });
