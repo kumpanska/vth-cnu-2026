@@ -5,7 +5,22 @@ micronaut:
     port: ${PORT:8080}
     cors:
       enabled: true
-
+      configurations:
+        web:
+          allowed-origins:
+            - "https://civic-sunrise-516811-j2.web.app"
+            - "http://localhost:5173"
+          allowed-methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          allowed-headers:
+            - Authorization
+            - Content-Type
+            - X-Player-Id
 datasources:
   default:
     driver-class-name: org.postgresql.Driver
